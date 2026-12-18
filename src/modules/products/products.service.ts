@@ -3,8 +3,10 @@ import { ObjectId, type Filter } from "mongodb";
 import {
   PRODUCT_CATEGORIES,
   PRODUCT_UNITS,
+  findStoreById,
   getProductsCollection,
   type ProductDocument,
+  type StoreSummary,
 } from "./products.model.js";
 
 /** Error carrying the HTTP status the controller should respond with. */
@@ -156,11 +158,19 @@ export const createProduct = async (
   return { ...document, _id: result.insertedId };
 };
 
+/** A product document as returned by the API, with its store when linked. */
+export interface ProductWithStore extends ProductDocument {
+  store?: StoreSummary;
+}
+
 /**
- * Fetches a single product by its MongoDB id.
+ * Fetches a single product by its MongoDB id, embedding its store
+ * (`store`) when the product belongs to one.
  * Used by GET /api/v1/products/:id.
  */
-export const getProductById = async (id: string): Promise<ProductDocument> => {
+export const getProductById = async (
+  id: string,
+): Promise<ProductWithStore> => {
   if (!ObjectId.isValid(id)) {
     throw new ProductError("Invalid product id.", 400);
   }
@@ -173,7 +183,10 @@ export const getProductById = async (id: string): Promise<ProductDocument> => {
     throw new ProductError("Product not found.", 404);
   }
 
-  return product;
+  if (!product.storeId) return product;
+
+  const store = await findStoreById(product.storeId);
+  return store ? { ...product, store } : product;
 };
 
 export interface ProductFilters {
