@@ -156,6 +156,26 @@ export const createProduct = async (
   return { ...document, _id: result.insertedId };
 };
 
+/**
+ * Fetches a single product by its MongoDB id.
+ * Used by GET /api/v1/products/:id.
+ */
+export const getProductById = async (id: string): Promise<ProductDocument> => {
+  if (!ObjectId.isValid(id)) {
+    throw new ProductError("Invalid product id.", 400);
+  }
+
+  const product = await getProductsCollection().findOne({
+    _id: new ObjectId(id),
+  });
+
+  if (!product) {
+    throw new ProductError("Product not found.", 404);
+  }
+
+  return product;
+};
+
 export interface ProductFilters {
   category?: string;
   search?: string;

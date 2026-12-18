@@ -18,7 +18,14 @@ app.use(express.urlencoded({ extended: true }));
 
 // Uploaded images — POST /api/v1/upload/profile saves them into UPLOAD_DIR
 // and returns URLs like http://localhost:8000/uploads/<file>.png
-app.use('/uploads', express.static(UPLOAD_DIR));
+
+import path from "path";
+
+app.use(
+  "/uploads",
+  express.static(path.join(process.cwd(), "uploads"))
+);
+
 
 
 app.get('/', (req:Request, res:Response) => {

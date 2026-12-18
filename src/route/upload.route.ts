@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 
+import { env } from '../config/env.js';
+
 /** Uploaded images are limited to 2 MB. */
 const MAX_FILE_SIZE = 2 * 1024 * 1024;
 
@@ -19,12 +21,15 @@ const EXTENSION_BY_TYPE: Record<string, string> = {
 };
 
 /**
- * Folder that stores every upload: <project-root>/uploads.
+ * Folder that stores the local fallback uploads: <project-root>/uploads.
  * Exported so app.ts can serve the same folder statically under /uploads.
  */
 export const UPLOAD_DIR = path.resolve(
   fileURLToPath(new URL('../../uploads', import.meta.url)),
 );
+
+/** ImgBB must answer within this long, otherwise the local fallback runs. */
+const IMGBB_TIMEOUT_MS = 20_000;
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -69,17 +74,85 @@ const uploadSingleImage = (
   });
 };
 
+/**
+ * Forwards the image to ImgBB (base64 payload, multipart request) and
+ * resolves with the hosted URL. Returns null instead of throwing so the
+ * caller can fall back to local storage — an upload must never fail just
+ * because the image host is unreachable.
+ */
+const uploadToImgbb = async (
+  image: Express.Multer.File,
+): Promise<string | null> => {
+  if (!env.IMGBB_API_KEY) {
+    console.warn(
+      '[upload] IMGBB_API_KEY is missing — saving the image locally instead.',
+    );
+    return null;
+  }
+
+  try {
+    const form = new FormData();
+    form.append('image', image.buffer.toString('base64'));
+
+    const response = await fetch(
+      `https://api.imgbb.com/1/upload?key=${encodeURIComponent(env.IMGBB_API_KEY)}`,
+      {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(IMGBB_TIMEOUT_MS),
+      },
+    );
+
+    const payload = (await response.json().catch(() => null)) as {
+      data?: { url?: string; display_url?: string };
+      error?: { message?: string };
+    } | null;
+
+    const url = payload?.data?.url ?? payload?.data?.display_url;
+
+    if (!response.ok || !url) {
+      console.warn(
+        `[upload] ImgBB rejected the image (HTTP ${response.status}): ${
+          payload?.error?.message ?? 'no URL in response'
+        }`,
+      );
+      return null;
+    }
+
+    return url;
+  } catch (error) {
+    console.warn(
+      '[upload] ImgBB request failed:',
+      error instanceof Error ? error.message : error,
+    );
+    return null;
+  }
+};
+
+/** Writes the image into UPLOAD_DIR and resolves with its filename. */
+const saveLocally = async (image: Express.Multer.File): Promise<string> => {
+  await mkdir(UPLOAD_DIR, { recursive: true });
+
+  const extension = EXTENSION_BY_TYPE[image.mimetype] ?? 'png';
+  const filename = `${randomUUID()}.${extension}`;
+  await writeFile(path.join(UPLOAD_DIR, filename), image.buffer);
+
+  return filename;
+};
+
 const router = Router();
 
 /**
  * POST /api/v1/upload/profile
  *
- * Receives an image (multipart/form-data, field name: "image"), saves it in
- * the server's uploads folder and returns its URL:
- *   { "success": true, "url": "http://localhost:8000/uploads/<uuid>.png" }
+ * Receives an image (multipart/form-data, field name: "image") and uploads
+ * it to ImgBB using the server-side API key, returning the hosted URL:
+ *   { "success": true, "url": "https://i.ibb.co/...", "source": "imgbb" }
  *
- * The URL is built from the request's host so it works on localhost and on
- * the local network alike. Files are served statically by app.ts.
+ * If ImgBB cannot be reached or rejects the request, the image is stored in
+ * the server's uploads folder instead (served statically by app.ts) so the
+ * upload still succeeds:
+ *   { "success": true, "url": "http://localhost:8000/uploads/<uuid>.png", "source": "local" }
  */
 router.post(
   '/profile',
@@ -96,14 +169,18 @@ router.post(
         return;
       }
 
-      await mkdir(UPLOAD_DIR, { recursive: true });
+      const imgbbUrl = await uploadToImgbb(image);
+      if (imgbbUrl) {
+        res.status(200).json({ success: true, url: imgbbUrl, source: 'imgbb' });
+        return;
+      }
 
-      const extension = EXTENSION_BY_TYPE[image.mimetype] ?? 'png';
-      const filename = `${randomUUID()}.${extension}`;
-      await writeFile(path.join(UPLOAD_DIR, filename), image.buffer);
-
-      const url = `${req.protocol}://${req.get('host')}/uploads/${filename}`;
-      res.status(200).json({ success: true, url });
+      const filename = await saveLocally(image);
+      res.status(200).json({
+        success: true,
+        url: `${req.protocol}://${req.get('host')}/uploads/${filename}`,
+        source: 'local',
+      });
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Image upload failed.';
