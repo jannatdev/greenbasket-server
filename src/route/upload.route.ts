@@ -1,13 +1,30 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 
-import { env } from '../config/env.js';
-
-/** Profile photos are limited to 2 MB. */
+/** Uploaded images are limited to 2 MB. */
 const MAX_FILE_SIZE = 2 * 1024 * 1024;
 
 /** JPG, JPEG, PNG and WEBP are accepted. */
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+
+/** Extension written on disk for each accepted MIME type. */
+const EXTENSION_BY_TYPE: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
+/**
+ * Folder that stores every upload: <project-root>/uploads.
+ * Exported so app.ts can serve the same folder statically under /uploads.
+ */
+export const UPLOAD_DIR = path.resolve(
+  fileURLToPath(new URL('../../uploads', import.meta.url)),
+);
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -57,10 +74,12 @@ const router = Router();
 /**
  * POST /api/v1/upload/profile
  *
- * Receives a profile image (multipart/form-data, field name: "image"),
- * forwards it to ImgBB using the server-side API key and returns the
- * hosted image URL:
- *   { "success": true, "url": "https://i.ibb.co/..." }
+ * Receives an image (multipart/form-data, field name: "image"), saves it in
+ * the server's uploads folder and returns its URL:
+ *   { "success": true, "url": "http://localhost:8000/uploads/<uuid>.png" }
+ *
+ * The URL is built from the request's host so it works on localhost and on
+ * the local network alike. Files are served statically by app.ts.
  */
 router.post(
   '/profile',
@@ -77,41 +96,13 @@ router.post(
         return;
       }
 
-      if (!env.IMGBB_API_KEY) {
-        res.status(500).json({
-          success: false,
-          message:
-            'Image upload is not configured. Set IMGBB_API_KEY in the server environment.',
-        });
-        return;
-      }
+      await mkdir(UPLOAD_DIR, { recursive: true });
 
-      const form = new FormData();
-      form.append('image', image.buffer.toString('base64'));
+      const extension = EXTENSION_BY_TYPE[image.mimetype] ?? 'png';
+      const filename = `${randomUUID()}.${extension}`;
+      await writeFile(path.join(UPLOAD_DIR, filename), image.buffer);
 
-      const response = await fetch(
-        `https://api.imgbb.com/1/upload?key=${env.IMGBB_API_KEY}`,
-        {
-          method: 'POST',
-          body: form,
-        },
-      );
-
-      const payload = (await response.json()) as {
-        data?: { url?: string; display_url?: string };
-        error?: { message?: string };
-      };
-
-      const url = payload.data?.url ?? payload.data?.display_url;
-
-      if (!response.ok || !url) {
-        res.status(502).json({
-          success: false,
-          message: payload.error?.message ?? 'ImgBB could not process the image.',
-        });
-        return;
-      }
-
+      const url = `${req.protocol}://${req.get('host')}/uploads/${filename}`;
       res.status(200).json({ success: true, url });
     } catch (error) {
       const message =

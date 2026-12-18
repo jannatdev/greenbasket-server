@@ -1,0 +1,184 @@
+import { ObjectId, type Filter } from "mongodb";
+
+import {
+  PRODUCT_CATEGORIES,
+  PRODUCT_UNITS,
+  getProductsCollection,
+  type ProductDocument,
+} from "./products.model.js";
+
+/** Error carrying the HTTP status the controller should respond with. */
+export class ProductError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode = 400,
+  ) {
+    super(message);
+    this.name = "ProductError";
+  }
+}
+
+/** Normalised, validated fields ready to be inserted. */
+interface ValidatedProduct {
+  storeId?: ObjectId;
+  name: string;
+  description: string;
+  category: string;
+  unit: string;
+  price: number;
+  discountPrice?: number;
+  stock: number;
+  isAvailable: boolean;
+  image: string;
+}
+
+const toNumber = (value: unknown): number =>
+  typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+
+/** Lowercase, hyphenated slug: "Fresh Tomatoes!" -> "fresh-tomatoes". */
+const slugify = (value: string): string =>
+  value
+    .toLowerCase()
+    .trim()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+/** Validates the request body and returns the fields to persist. */
+const validate = (body: unknown): ValidatedProduct => {
+  const input = (
+    typeof body === "object" && body !== null ? body : {}
+  ) as Record<string, unknown>;
+  const errors: string[] = [];
+
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  if (!name) {
+    errors.push("Product name is required.");
+  } else if (name.length < 2) {
+    errors.push("Product name must be at least 2 characters.");
+  } else if (name.length > 200) {
+    errors.push("Product name must be 200 characters or fewer.");
+  }
+
+  const description =
+    typeof input.description === "string" ? input.description.trim() : "";
+  if (description.length > 2000) {
+    errors.push("Description must be 2000 characters or fewer.");
+  }
+
+  const category = typeof input.category === "string" ? input.category : "";
+  if (!(PRODUCT_CATEGORIES as readonly string[]).includes(category)) {
+    errors.push("Please choose a valid category.");
+  }
+
+  const unit = typeof input.unit === "string" ? input.unit : "";
+  if (!(PRODUCT_UNITS as readonly string[]).includes(unit)) {
+    errors.push("Please choose a valid unit.");
+  }
+
+  const price = toNumber(input.price);
+  if (!Number.isFinite(price) || price <= 0) {
+    errors.push("Price must be a number greater than 0.");
+  }
+
+  let discountPrice: number | undefined;
+  if (
+    input.discountPrice !== undefined &&
+    input.discountPrice !== null &&
+    input.discountPrice !== ""
+  ) {
+    const discount = toNumber(input.discountPrice);
+    if (!Number.isFinite(discount) || discount <= 0) {
+      errors.push("Discount price must be a number greater than 0.");
+    } else if (Number.isFinite(price) && discount >= price) {
+      errors.push("Discount price must be less than the regular price.");
+    } else {
+      discountPrice = discount;
+    }
+  }
+
+  const stock = toNumber(input.stock);
+  if (!Number.isInteger(stock) || stock < 0) {
+    errors.push("Stock must be a whole number of 0 or more.");
+  }
+
+  if (errors.length > 0) throw new ProductError(errors.join(" "));
+
+  const validated: ValidatedProduct = {
+    name,
+    description,
+    category,
+    unit,
+    price,
+    stock,
+    isAvailable:
+      typeof input.isAvailable === "boolean" ? input.isAvailable : true,
+    image: typeof input.image === "string" ? input.image.trim() : "",
+  };
+  if (discountPrice !== undefined) validated.discountPrice = discountPrice;
+  if (typeof input.storeId === "string" && ObjectId.isValid(input.storeId)) {
+    validated.storeId = new ObjectId(input.storeId);
+  }
+  return validated;
+};
+
+/**
+ * Creates a product with a unique slug derived from its name.
+ * Used by POST /api/v1/products.
+ */
+export const createProduct = async (
+  body: unknown,
+): Promise<ProductDocument> => {
+  const data = validate(body);
+  const collection = getProductsCollection();
+
+  const baseSlug = slugify(data.name) || "product";
+  let slug = baseSlug;
+  let attempt = 1;
+  while (await collection.findOne({ slug }, { projection: { _id: 1 } })) {
+    attempt += 1;
+    if (attempt > 10) {
+      slug = `${baseSlug}-${Date.now()}`;
+      break;
+    }
+    slug = `${baseSlug}-${attempt}`;
+  }
+
+  const now = new Date();
+  const document: ProductDocument = {
+    ...data,
+    slug,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const result = await collection.insertOne(document);
+
+  return { ...document, _id: result.insertedId };
+};
+
+export interface ProductFilters {
+  category?: string;
+  search?: string;
+}
+
+/**
+ * Lists products, newest first. Optional category slug and name search.
+ * Used by GET /api/v1/products.
+ */
+export const getProducts = async (
+  filters: ProductFilters = {},
+): Promise<ProductDocument[]> => {
+  const query: Filter<ProductDocument> = {};
+
+  if (filters.category) query.category = filters.category;
+  if (filters.search) {
+    // Escape regex metacharacters so user input is matched literally.
+    const escaped = filters.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    query.name = { $regex: escaped, $options: "i" };
+  }
+
+  return getProductsCollection()
+    .find(query)
+    .sort({ createdAt: -1 })
+    .toArray();
+};
