@@ -4,6 +4,7 @@ import cors from 'cors';
 import router from './route/index.js';
 import { UPLOAD_DIR } from './route/upload.route.js';
 import globalErrorHandler from './middlewares/globalErrorHandler.js';
+import { stripeWebhookHandler } from './modules/payment/payment.module.js';
 
 const app:Application = express();
 app.use(
@@ -12,6 +13,14 @@ app.use(
   }),
 );
 
+// Stripe signs the webhook payload over the exact raw bytes, so this
+// route must run before express.json() parses the body.
+// POST /api/v1/payment/webhook
+app.post(
+  '/api/v1/payment/webhook',
+  express.raw({ type: 'application/json' }),
+  stripeWebhookHandler,
+);
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));

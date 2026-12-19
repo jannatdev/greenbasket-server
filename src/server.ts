@@ -4,6 +4,8 @@ import { Request, Response } from "express";
 import { env } from "./config/env.js";
 import connectDB from "./config/db.js";
 import { ensureProductIndexes } from "./modules/products/products.module.js";
+import { ensureOrderIndexes } from "./modules/orders/orders.module.js";
+import { ensurePaymentIndexes } from "./modules/payment/payment.module.js";
 
 
 app.get('/', (req:Request, res:Response) => {
@@ -15,6 +17,8 @@ const startServer = async (): Promise<void> => {
     await connectDB();
     try {
       await ensureProductIndexes();
+      await ensureOrderIndexes();
+      await ensurePaymentIndexes();
     } catch (error) {
       // Index creation must never block startup (e.g. duplicate slugs
       // in existing data) — log and continue serving requests.

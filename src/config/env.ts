@@ -7,6 +7,8 @@ interface EnvConfig {
   NODE_ENV: string;
   DATABASE_URL: string;
   IMGBB_API_KEY: string;
+  /** Frontend origin used for Stripe success/cancel redirects. */
+  APP_BASE_URL: string;
 }
 
 export const env: EnvConfig = {
@@ -19,4 +21,8 @@ export const env: EnvConfig = {
   // ImgBB key used by POST /api/v1/upload/profile. Never expose this value
   // to the frontend — it stays on the server only.
   IMGBB_API_KEY: (process.env.IMGBB_API_KEY ?? '').trim(),
+  // Where the customer returns after Stripe Checkout (the Next.js app).
+  APP_BASE_URL: (
+    process.env.APP_BASE_URL ?? "http://localhost:3000"
+  ).replace(/\/+$/, ""),
 };
