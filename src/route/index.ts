@@ -4,11 +4,15 @@ import uploadRouter from './upload.route.js';
 import productsModule from '../modules/products/products.module.js';
 import ordersModule from '../modules/orders/orders.module.js';
 import paymentModule from '../modules/payment/payment.module.js';
+import storesModule from '../modules/stores/stores.module.js';
 
 const router = Router();
 
 // POST /api/v1/upload/profile
 router.use('/upload', uploadRouter);
+
+// Stores — GET/PATCH /api/v1/stores/mine · GET /api/v1/stores/:idOrSlug
+router.use('/stores', storesModule);
 
 // Products — POST /api/v1/products · GET /api/v1/products
 router.use('/products', productsModule);

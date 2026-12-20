@@ -431,5 +431,49 @@ export const handleStripeWebhook = async (
   }
 };
 
+/**
+ * One row of the admin Transactions table. Payments are only written for
+ * Stripe checkouts, so this is the money trail of the marketplace.
+ */
+export interface PaymentListItem {
+  id: string;
+  orderId: string;
+  amount: number;
+  currency: string;
+  status: PaymentStatus;
+  method: "stripe" | "cod";
+  /** Stripe PaymentIntent id - shown as the public transaction id. */
+  transactionId: string | null;
+  createdAt: string;
+}
+
+/**
+ * GET /api/v1/payment
+ *
+ * Newest-first list of payment records for the admin Transactions page.
+ */
+export const listPayments = async (): Promise<PaymentListItem[]> => {
+  const payments = await getPaymentsCollection()
+    .find({})
+    .sort({ createdAt: -1 })
+    .limit(200)
+    .toArray();
+
+  return payments.map((payment) => ({
+    id:
+      payment.paymentIntent ??
+      payment.sessionId ??
+      payment._id?.toHexString() ??
+      "",
+    orderId: payment.orderId.toHexString(),
+    amount: payment.amount,
+    currency: payment.currency,
+    status: payment.status,
+    method: payment.paymentMethod,
+    transactionId: payment.paymentIntent ?? null,
+    createdAt: (payment.paymentDate ?? payment.createdAt).toISOString(),
+  }));
+};
+
 /** Re-exported so controllers can normalise orders-module errors. */
 export { OrderError };

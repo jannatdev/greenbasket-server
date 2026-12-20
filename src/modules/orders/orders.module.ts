@@ -1,6 +1,10 @@
 import ordersRoute from "./orders.route.js";
 
 export { ensureOrderIndexes, getOrdersCollection } from "./orders.model.js";
+export {
+  ORDER_STATUSES,
+  ORDER_STATUS_TRANSITIONS,
+} from "./orders.model.js";
 export type {
   OrderDocument,
   OrderItem,
@@ -16,12 +20,15 @@ export {
   computeTotals,
   createOrder,
   getOrderById,
+  getStoreOrders,
   markOrderPaid,
   markOrderPaymentOutcome,
+  orderNumber,
   recalculateOrder,
   updateOrderPricing,
+  updateOrderStatus,
 } from "./orders.service.js";
-export type { PricingTotals } from "./orders.service.js";
+export type { OrderView, PricingTotals, StoreOrderFilters } from "./orders.service.js";
 
 /**
  * Orders feature module - the single entry point mounted by

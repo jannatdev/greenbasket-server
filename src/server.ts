@@ -6,6 +6,10 @@ import connectDB from "./config/db.js";
 import { ensureProductIndexes } from "./modules/products/products.module.js";
 import { ensureOrderIndexes } from "./modules/orders/orders.module.js";
 import { ensurePaymentIndexes } from "./modules/payment/payment.module.js";
+import {
+  adoptLegacyDataForSingleStore,
+  ensureStoreIndexes,
+} from "./modules/stores/stores.module.js";
 
 
 app.get('/', (req:Request, res:Response) => {
@@ -19,6 +23,10 @@ const startServer = async (): Promise<void> => {
       await ensureProductIndexes();
       await ensureOrderIndexes();
       await ensurePaymentIndexes();
+      await ensureStoreIndexes();
+      // Link pre-existing store-less products/orders when exactly one
+      // store exists (single-store database from before the stores module).
+      await adoptLegacyDataForSingleStore();
     } catch (error) {
       // Index creation must never block startup (e.g. duplicate slugs
       // in existing data) — log and continue serving requests.

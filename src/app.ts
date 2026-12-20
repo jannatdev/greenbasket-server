@@ -1,15 +1,47 @@
 import express, { Application, NextFunction, Request, Response } from 'express';
 import cors from 'cors';
 
+import { env } from './config/env.js';
 import router from './route/index.js';
 import { UPLOAD_DIR } from './route/upload.route.js';
 import globalErrorHandler from './middlewares/globalErrorHandler.js';
 import { stripeWebhookHandler } from './modules/payment/payment.module.js';
 
 const app:Application = express();
+
+// Browser origins allowed to call the API.
+//
+// The checkout flow fetches `http://localhost:8000` from the Next.js app;
+// when the origin is not accepted, the browser blocks the response and
+// the payment step fails with a bare "Failed to fetch". Local origins
+// (localhost / 127.0.0.1 on any port - `next dev` may fall back to 3001
+// when 3000 is taken) are allowed in development, and `CORS_ORIGINS`
+// (comma separated) adds e.g. a LAN address for testing from a phone.
+const configuredOrigins = (process.env.CORS_ORIGINS ?? "")
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+const isLocalOrigin = (origin: string): boolean =>
+  /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+
 app.use(
   cors({
-    origin: "http://localhost:3000",
+    origin: (origin, callback) => {
+      // Requests without an Origin header (curl, server-to-server) pass.
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
+      const allowed =
+        configuredOrigins.includes(origin) ||
+        origin === env.APP_BASE_URL ||
+        (process.env.NODE_ENV !== "production" && isLocalOrigin(origin));
+      callback(null, allowed);
+    },
+    // The client sends the Better Auth session cookie on API calls, so
+    // the browser must accept cross-origin responses (preflight + credentialed requests).
+    credentials: true,
   }),
 );
 

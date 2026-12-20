@@ -5,6 +5,7 @@ import {
   PaymentError,
   createCheckoutSession,
   handleStripeWebhook,
+  listPayments,
   verifyCheckoutSession,
 } from "./payment.service.js";
 
@@ -57,6 +58,22 @@ export const verifyPaymentHandler = async (
       message: data.message,
       data,
     });
+  } catch (error) {
+    sendError(res, error);
+  }
+};
+
+/**
+ * GET /api/v1/payment
+ * Newest-first payment records (admin Transactions page).
+ */
+export const listPaymentsHandler = async (
+  _req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const payments = await listPayments();
+    res.status(200).json({ success: true, data: payments });
   } catch (error) {
     sendError(res, error);
   }

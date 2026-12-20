@@ -3,10 +3,45 @@ import type { Collection, ObjectId } from "mongodb";
 import { getDb } from "../../config/db.js";
 
 /**
- * Fulfillment status of an order. Matches the statuses already shown in
- * the dashboard order tables (`lib/dashboard-nav` / orders pages).
+ * Fulfillment status of an order. The store manager moves an order
+ * through these states from the Orders page; the payment status
+ * (`paymentStatus`) is tracked separately and never changed here.
  */
-export type OrderStatus = "pending" | "processing" | "delivered" | "cancelled";
+export type OrderStatus =
+  | "pending"
+  | "confirmed"
+  | "processing"
+  | "ready-for-delivery"
+  | "out-for-delivery"
+  | "delivered"
+  | "cancelled";
+
+/** Every status a store manager may set, in workflow order. */
+export const ORDER_STATUSES = [
+  "pending",
+  "confirmed",
+  "processing",
+  "ready-for-delivery",
+  "out-for-delivery",
+  "delivered",
+  "cancelled",
+] as const;
+
+/**
+ * Allowed status transitions. An order only moves forward (or is
+ * cancelled) — jumping backwards or skipping steps is rejected by the
+ * service. `delivered` and `cancelled` are terminal.
+ */
+export const ORDER_STATUS_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> =
+  {
+    pending: ["confirmed", "cancelled"],
+    confirmed: ["processing", "cancelled"],
+    processing: ["ready-for-delivery", "cancelled"],
+    "ready-for-delivery": ["out-for-delivery", "cancelled"],
+    "out-for-delivery": ["delivered", "cancelled"],
+    delivered: [],
+    cancelled: [],
+  };
 
 /**
  * Payment status of an order. Every order starts as `unpaid`; only the
@@ -52,6 +87,12 @@ export interface OrderDocument {
   customerPhone: string;
   customerAddress: string;
   customerNotes?: string;
+  /**
+   * Store the whole order belongs to: set when every item comes from the
+   * same store, `null` for legacy/multi-store carts. The per-item
+   * `items[].storeId` snapshot stays authoritative for mixed carts.
+   */
+  storeId?: ObjectId | null;
   items: OrderItem[];
   /** Sum of regular prices before discount. */
   subtotal: number;
@@ -85,5 +126,8 @@ export const ensureOrderIndexes = async (): Promise<void> => {
     { key: { userId: 1, createdAt: -1 } },
     { key: { paymentStatus: 1 } },
     { key: { stripeSessionId: 1 }, sparse: true },
+    // Store manager order listing (`GET /orders/store/me`).
+    { key: { storeId: 1, createdAt: -1 } },
+    { key: { "items.storeId": 1 } },
   ]);
 };

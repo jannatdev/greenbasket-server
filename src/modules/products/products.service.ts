@@ -8,6 +8,10 @@ import {
   type ProductDocument,
   type StoreSummary,
 } from "./products.model.js";
+import {
+  findStoreBySlug,
+  getStoresCollection,
+} from "../stores/stores.model.js";
 
 /** Error carrying the HTTP status the controller should respond with. */
 export class ProductError extends Error {
@@ -22,7 +26,6 @@ export class ProductError extends Error {
 
 /** Normalised, validated fields ready to be inserted. */
 interface ValidatedProduct {
-  storeId?: ObjectId;
   name: string;
   description: string;
   category: string;
@@ -118,18 +121,18 @@ const validate = (body: unknown): ValidatedProduct => {
     image: typeof input.image === "string" ? input.image.trim() : "",
   };
   if (discountPrice !== undefined) validated.discountPrice = discountPrice;
-  if (typeof input.storeId === "string" && ObjectId.isValid(input.storeId)) {
-    validated.storeId = new ObjectId(input.storeId);
-  }
   return validated;
 };
 
 /**
  * Creates a product with a unique slug derived from its name.
+ * The store comes from the authenticated manager's session — a
+ * `storeId` in the request body is never trusted.
  * Used by POST /api/v1/products.
  */
 export const createProduct = async (
   body: unknown,
+  storeId?: ObjectId | null,
 ): Promise<ProductDocument> => {
   const data = validate(body);
   const collection = getProductsCollection();
@@ -149,6 +152,7 @@ export const createProduct = async (
   const now = new Date();
   const document: ProductDocument = {
     ...data,
+    ...(storeId ? { storeId } : {}),
     slug,
     createdAt: now,
     updatedAt: now,
@@ -192,16 +196,79 @@ export const getProductById = async (
 export interface ProductFilters {
   category?: string;
   search?: string;
+  /** Public shop: restrict to one store, given as an id or slug. */
+  store?: string;
+  /**
+   * Manager dashboard: restrict to the manager's own store.
+   * `storeId: null` (no store yet) yields an empty list, and the
+   * availability filter is skipped so paused products stay visible.
+   */
+  storeId?: ObjectId | null;
+  mine?: boolean;
 }
 
 /**
- * Lists products, newest first. Optional category slug and name search.
+ * Attaches the store summary (`store`) to every product that has one.
+ * Unknown store ids are skipped instead of failing the whole listing.
+ */
+const attachStores = async (
+  products: ProductDocument[],
+): Promise<ProductWithStore[]> => {
+  const storeIds = [
+    ...new Set(
+      products
+        .map((product) => product.storeId)
+        .filter((id): id is ObjectId => Boolean(id))
+        .map((id) => id.toHexString()),
+    ),
+  ];
+  if (storeIds.length === 0) return products;
+
+  const stores = await getStoresCollection()
+    .find({ _id: { $in: storeIds.map((id) => new ObjectId(id)) } })
+    .toArray();
+  const byId = new Map(stores.map((store) => [store._id.toHexString(), store]));
+
+  return products.map((product) => {
+    const store = product.storeId
+      ? byId.get(product.storeId.toHexString())
+      : undefined;
+    return store ? { ...product, store } : product;
+  });
+};
+
+/**
+ * Lists products, newest first. Optional category slug, name search and
+ * store scoping:
+ * - public (`GET /api/v1/products`): only products that are currently
+ *   available for sale; `?store=<idOrSlug>` narrows to one store's shop;
+ * - manager (`?mine=1`): the caller's own store, including products the
+ *   manager has toggled off, so they can be managed.
  * Used by GET /api/v1/products.
  */
 export const getProducts = async (
   filters: ProductFilters = {},
-): Promise<ProductDocument[]> => {
+): Promise<ProductWithStore[]> => {
   const query: Filter<ProductDocument> = {};
+
+  if (filters.mine) {
+    // No store yet -> nothing to list (the store is created by
+    // GET /stores/mine or the first product save).
+    if (!filters.storeId) return [];
+    query.storeId = filters.storeId;
+  } else {
+    query.isAvailable = true;
+    if (filters.store) {
+      const value = filters.store.trim();
+      const store = ObjectId.isValid(value)
+        ? await findStoreById(new ObjectId(value))
+        : await findStoreBySlug(slugify(value));
+      // Unknown store: empty list (the shop page renders its own
+      // "store not found" state from GET /stores/:idOrSlug).
+      if (!store || !store._id) return [];
+      query.storeId = store._id;
+    }
+  }
 
   if (filters.category) query.category = filters.category;
   if (filters.search) {
@@ -210,8 +277,10 @@ export const getProducts = async (
     query.name = { $regex: escaped, $options: "i" };
   }
 
-  return getProductsCollection()
+  const products = await getProductsCollection()
     .find(query)
     .sort({ createdAt: -1 })
     .toArray();
+
+  return attachStores(products);
 };

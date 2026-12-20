@@ -14,6 +14,7 @@ export type {
 } from "./payment.service.js";
 export {
   createCheckoutSessionHandler,
+  listPaymentsHandler,
   stripeWebhookHandler,
   verifyPaymentHandler,
 } from "./payment.controller.js";

@@ -2,10 +2,17 @@ import { Router } from "express";
 
 import {
   createCheckoutSessionHandler,
+  listPaymentsHandler,
   verifyPaymentHandler,
 } from "./payment.controller.js";
 
 const router = Router();
+
+/**
+ * GET /api/v1/payment
+ * Payment records for the admin Transactions page (newest first).
+ */
+router.get("/", listPaymentsHandler);
 
 /**
  * POST /api/v1/payment/create-checkout-session

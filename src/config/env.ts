@@ -9,6 +9,12 @@ interface EnvConfig {
   IMGBB_API_KEY: string;
   /** Frontend origin used for Stripe success/cancel redirects. */
   APP_BASE_URL: string;
+  /**
+   * Origin of the Next.js app that hosts Better Auth
+   * (`/api/auth/*`). Used to verify a session cookie that was sent
+   * without a Bearer token. Defaults to `APP_BASE_URL`.
+   */
+  AUTH_BASE_URL: string;
 }
 
 export const env: EnvConfig = {
@@ -24,5 +30,12 @@ export const env: EnvConfig = {
   // Where the customer returns after Stripe Checkout (the Next.js app).
   APP_BASE_URL: (
     process.env.APP_BASE_URL ?? "http://localhost:3000"
+  ).replace(/\/+$/, ""),
+  // Better Auth runs inside the Next.js app, so a session cookie that is
+  // not sent as a Bearer token is verified against this origin.
+  AUTH_BASE_URL: (
+    process.env.AUTH_BASE_URL ||
+    process.env.APP_BASE_URL ||
+    "http://localhost:3000"
   ).replace(/\/+$/, ""),
 };

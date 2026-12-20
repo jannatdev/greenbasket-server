@@ -1,5 +1,8 @@
 import type { Request, Response } from "express";
+import { ObjectId } from "mongodb";
 
+import { resolveAuthUser } from "../../middlewares/auth.js";
+import { resolveOrCreateManagerStore } from "../stores/stores.service.js";
 import {
   ProductError,
   createProduct,
@@ -15,13 +18,18 @@ const sendError = (res: Response, error: unknown): void => {
   res.status(statusCode).json({ success: false, message });
 };
 
-/** POST /api/v1/products — creates a product from the add-product form. */
+/**
+ * POST /api/v1/products — creates a product for the signed-in manager's
+ * own store (the store is provisioned on first use). The route runs
+ * `requireManager`, so `req.auth` is always set here.
+ */
 export const createProductHandler = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
   try {
-    const product = await createProduct(req.body);
+    const store = await resolveOrCreateManagerStore(req.auth!);
+    const product = await createProduct(req.body, store._id);
     res.status(201).json({ success: true, product });
   } catch (error) {
     sendError(res, error);
@@ -44,7 +52,11 @@ export const getProductHandler = async (
   }
 };
 
-/** GET /api/v1/products — lists products (optional ?category= and ?search=). */
+/**
+ * GET /api/v1/products — lists products.
+ * Query params: `?category=`, `?search=`, `?store=<idOrSlug>` (public
+ * shop) and `?mine=1` (manager's own store, requires a session).
+ */
 export const getProductsHandler = async (
   req: Request,
   res: Response,
@@ -54,8 +66,37 @@ export const getProductsHandler = async (
       typeof req.query.category === "string" ? req.query.category : undefined;
     const search =
       typeof req.query.search === "string" ? req.query.search : undefined;
+    const store =
+      typeof req.query.store === "string" ? req.query.store : undefined;
+    const mine = req.query.mine === "1" || req.query.mine === "true";
 
-    const products = await getProducts({ category, search });
+    let storeId: ObjectId | null | undefined;
+    if (mine) {
+      const auth = await resolveAuthUser(req);
+      if (!auth) {
+        res
+          .status(401)
+          .json({ success: false, message: "Your session has expired. Please sign in again." });
+        return;
+      }
+      if (auth.role !== "store-manager") {
+        res
+          .status(403)
+          .json({ success: false, message: "Only store managers can view this listing." });
+        return;
+      }
+      // Provisions the store (and adopts legacy products) on first use.
+      const managerStore = await resolveOrCreateManagerStore(auth);
+      storeId = managerStore._id;
+    }
+
+    const products = await getProducts({
+      category,
+      search,
+      store,
+      storeId,
+      mine,
+    });
     res.status(200).json({ success: true, count: products.length, products });
   } catch (error) {
     sendError(res, error);

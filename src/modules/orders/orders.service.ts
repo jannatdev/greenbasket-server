@@ -1,10 +1,12 @@
-import { ObjectId } from "mongodb";
+import { ObjectId, type Filter } from "mongodb";
 
 import {
+  ORDER_STATUS_TRANSITIONS,
   getOrdersCollection,
   type OrderDocument,
   type OrderItem,
   type OrderPaymentMethod,
+  type OrderStatus,
 } from "./orders.model.js";
 import { getProductsCollection, type ProductDocument } from "../products/products.model.js";
 
@@ -268,12 +270,25 @@ export const createOrder = async (body: unknown): Promise<OrderDocument> => {
   const { items, totals } = await buildOrderItems(data.requestedItems);
 
   const now = new Date();
+
+  // One store per order when every item came from the same store —
+  // lets the manager query orders with a single indexed field.
+  const storeKeys = [
+    ...new Set(
+      items
+        .map((item) => item.storeId)
+        .filter((id): id is ObjectId => Boolean(id))
+        .map((id) => id.toHexString()),
+    ),
+  ];
+
   const document: OrderDocument = {
     userId: data.userId,
     customerName: data.customerName,
     customerPhone: data.customerPhone,
     customerAddress: data.customerAddress,
     items,
+    ...(storeKeys.length === 1 ? { storeId: new ObjectId(storeKeys[0]) } : {}),
     ...totals,
     currency: "usd",
     paymentMethod: data.paymentMethod,
@@ -376,4 +391,119 @@ export const markOrderPaymentOutcome = async (
     { _id: orderId, paymentStatus: { $ne: "paid" } },
     { $set: { paymentStatus: status, updatedAt: new Date() } },
   );
+};
+
+/**
+ * Human-readable order number shown in the dashboard: the last 8 hex
+ * characters of the MongoDB id (stable for legacy and new orders, no
+ * extra schema field required).
+ */
+export const orderNumber = (order: OrderDocument): string =>
+  `GB-${order._id ? order._id.toHexString().slice(-8).toUpperCase() : "????????"}`;
+
+/** An order as returned by the API, with its display order number. */
+export interface OrderView extends OrderDocument {
+  orderNumber: string;
+}
+
+const toView = (order: OrderDocument): OrderView => ({
+  ...order,
+  orderNumber: orderNumber(order),
+});
+
+export interface StoreOrderFilters {
+  /** Free-text match against the customer's name or phone. */
+  search?: string;
+  /** Optional fulfillment status filter. */
+  status?: OrderStatus;
+}
+
+/**
+ * Lists a store's orders, newest first. Matches either the top-level
+ * `storeId` or the per-item `items.storeId` snapshot, so legacy orders
+ * that were only linked per item still show up.
+ * Used by GET /api/v1/orders/store/me.
+ */
+export const getStoreOrders = async (
+  storeId: ObjectId,
+  filters: StoreOrderFilters = {},
+): Promise<OrderView[]> => {
+  const query: Filter<OrderDocument> = {
+    $or: [{ storeId }, { "items.storeId": storeId }],
+  };
+
+  if (filters.status) query.status = filters.status;
+  if (filters.search) {
+    // Escape regex metacharacters so user input is matched literally.
+    const escaped = filters.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    query.$and = [
+      {
+        $or: [
+          { customerName: { $regex: escaped, $options: "i" } },
+          { customerPhone: { $regex: escaped, $options: "i" } },
+        ],
+      },
+    ];
+  }
+
+  const orders = await getOrdersCollection()
+    .find(query)
+    .sort({ createdAt: -1 })
+    .toArray();
+
+  return orders.map(toView);
+};
+
+/**
+ * Moves an order to a new fulfillment status after validating the
+ * transition. Only `status` and `updatedAt` are written — the payment
+ * status is owned exclusively by the payment flow and never touched.
+ * Throws 404 when the order is not in the manager's store.
+ * Used by PATCH /api/v1/orders/:id/status.
+ */
+export const updateOrderStatus = async (
+  orderId: string,
+  nextStatus: unknown,
+  storeId: ObjectId,
+): Promise<OrderView> => {
+  if (!ObjectId.isValid(orderId)) {
+    throw new OrderError("Invalid order id.", 400);
+  }
+  if (typeof nextStatus !== "string" || !(nextStatus in ORDER_STATUS_TRANSITIONS)) {
+    throw new OrderError(
+      `Please choose a valid order status (${Object.keys(ORDER_STATUS_TRANSITIONS).join(", ")}).`,
+    );
+  }
+
+  const _id = new ObjectId(orderId);
+  const order = await getOrdersCollection().findOne({ _id });
+  if (!order) throw new OrderError("Order not found.", 404);
+
+  const belongsToStore =
+    order.storeId?.equals(storeId) === true ||
+    order.items.some((item) => item.storeId?.equals(storeId) === true);
+  if (!belongsToStore) {
+    // 404 (not 403) so one manager cannot probe other stores' order ids.
+    throw new OrderError("Order not found.", 404);
+  }
+
+  const status = nextStatus as OrderStatus;
+  const current = order.status ?? "pending";
+
+  // Re-selecting the current status is a no-op, not an error.
+  if (status === current) return toView(order);
+
+  const allowed = ORDER_STATUS_TRANSITIONS[current] ?? [];
+  if (!allowed.includes(status)) {
+    throw new OrderError(
+      `An order cannot move from "${current}" to "${status}".`,
+    );
+  }
+
+  await getOrdersCollection().updateOne(
+    { _id },
+    { $set: { status, updatedAt: new Date() } },
+  );
+
+  return toView({ ...order, status, updatedAt: new Date() });
 };

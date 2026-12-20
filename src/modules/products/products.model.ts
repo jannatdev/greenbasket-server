@@ -54,37 +54,10 @@ export interface ProductDocument {
 
 const COLLECTION_NAME = "products";
 
-/** Store summary attached to a product response when it is linked to one. */
-export interface StoreSummary {
-  _id: ObjectId;
-  storeName: string;
-  description?: string;
-  address?: string;
-  image?: string;
-  isActive?: boolean;
-}
-
-/** Shape of the `stores` collection (mirrors `Store` in the client). */
-interface StoreDocument {
-  _id: ObjectId;
-  storeName: string;
-  description?: string;
-  address?: string;
-  image?: string;
-  isActive?: boolean;
-}
-
-/**
- * Resolves the store a product belongs to. The `stores` collection is
- * written by the stores module (not live yet), so an unknown store simply
- * resolves to `null` instead of failing the product lookup.
- */
-export const findStoreById = async (
-  id: ObjectId,
-): Promise<StoreSummary | null> =>
-  getDb()
-    .collection<StoreDocument>("stores")
-    .findOne({ _id: id }, { projection: { managerId: 0, createdAt: 0 } });
+// The store shape lives in the stores module; re-exported here so
+// product code (and its consumers) keep a single import site.
+export { findStoreById } from "../stores/stores.model.js";
+export type { StoreSummary } from "../stores/stores.model.js";
 
 /** Handle to the `products` collection in the `green_basket` database. */
 export const getProductsCollection = (): Collection<ProductDocument> =>
@@ -96,5 +69,7 @@ export const ensureProductIndexes = async (): Promise<void> => {
     { key: { slug: 1 }, unique: true },
     { key: { category: 1 } },
     { key: { createdAt: -1 } },
+    // Store-scoped listings (manager dashboard and per-store shop).
+    { key: { storeId: 1, createdAt: -1 } },
   ]);
 };
