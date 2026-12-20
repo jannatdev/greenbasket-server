@@ -14,9 +14,11 @@ import {
   markOrderPaid,
   markOrderPaymentOutcome,
   recalculateOrder,
+  releaseOrderStock,
+  reserveOrderStock,
   updateOrderPricing,
 } from "../orders/orders.service.js";
-import type { OrderDocument } from "../orders/orders.model.js";
+import { getOrdersCollection, type OrderDocument } from "../orders/orders.model.js";
 import {
   getPaymentsCollection,
   type IPayment,
@@ -57,6 +59,7 @@ export interface CheckoutSessionResult {
  */
 export const createCheckoutSession = async (
   orderIdInput: unknown,
+  customerId?: string,
 ): Promise<CheckoutSessionResult> => {
   const orderId =
     typeof orderIdInput === "string" && ObjectId.isValid(orderIdInput)
@@ -68,6 +71,10 @@ export const createCheckoutSession = async (
 
   // Order lookups reuse the orders module error statuses (404 etc).
   const order = await getOrderById(orderId.toHexString());
+  if (customerId && (!order.userId || order.userId !== customerId)) {
+    // 404 (not 403) so customers cannot probe other customers' order ids.
+    throw new PaymentError("Order not found.", 404);
+  }
 
   if (order.paymentStatus === "paid") {
     throw new PaymentError("This order has already been paid.", 409);
@@ -117,6 +124,18 @@ export const createCheckoutSession = async (
     });
   }
 
+  // If an earlier expired session released stock, reserve it again before
+  // creating a fresh Stripe checkout session.
+  let reReservedStock = false;
+  if (!order.stockReserved) {
+    await reserveOrderStock(items);
+    await getOrdersCollection().updateOne(
+      { _id: orderId },
+      { $set: { stockReserved: true, updatedAt: new Date() } },
+    );
+    reReservedStock = true;
+  }
+
   const orderHex = orderId.toHexString();
   let session: Stripe.Checkout.Session;
   try {
@@ -148,6 +167,9 @@ export const createCheckoutSession = async (
       { idempotencyKey: `gb_checkout_${orderHex}_${totals.totalAmount}` },
     );
   } catch (error) {
+    if (reReservedStock) {
+      await releaseOrderStock(orderId);
+    }
     // Surface Stripe's own reason (invalid key, declined configuration…)
     // instead of a bare 500.
     const message =
@@ -268,6 +290,7 @@ const finalizePaidSession = async (
  */
 export const verifyCheckoutSession = async (
   sessionIdInput: unknown,
+  customerId?: string,
 ): Promise<PaymentVerificationResult> => {
   if (!isSessionId(sessionIdInput)) {
     throw new PaymentError("A valid Stripe session id is required.");
@@ -291,6 +314,13 @@ export const verifyCheckoutSession = async (
     );
   }
   const orderId = new ObjectId(orderIdHex);
+  const existingOrder = await getOrderById(orderIdHex);
+  if (
+    customerId &&
+    (!existingOrder.userId || existingOrder.userId !== customerId)
+  ) {
+    throw new PaymentError("Order not found.", 404);
+  }
 
   let status: PaymentVerificationResult["status"] = "pending";
   let message = "Payment is still being processed.";
@@ -302,6 +332,7 @@ export const verifyCheckoutSession = async (
   } else if (session.status === "expired") {
     await markOrderPaymentOutcome(orderId, "cancelled");
     await markPaymentOutcome(orderId, "cancelled");
+    await releaseOrderStock(orderId);
     status = "cancelled";
     message = "The checkout session expired before payment completed.";
   } else if (session.status === "complete") {
@@ -388,7 +419,7 @@ export const handleStripeWebhook = async (
     case "checkout.session.completed": {
       const session = event.data.object as Stripe.Checkout.Session;
       if (session.payment_status === "paid") {
-        const orderIdHex = session.metadata?.orderId;
+        const orderIdHex = session.metadata?.orderId ?? session.client_reference_id;
         if (orderIdHex && ObjectId.isValid(orderIdHex)) {
           await finalizePaidSession(session, new ObjectId(orderIdHex));
         }
@@ -399,7 +430,7 @@ export const handleStripeWebhook = async (
     // `checkout.session.completed` - confirm the order when they do.
     case "checkout.session.async_payment_succeeded": {
       const session = event.data.object as Stripe.Checkout.Session;
-      const orderIdHex = session.metadata?.orderId;
+      const orderIdHex = session.metadata?.orderId ?? session.client_reference_id;
       if (orderIdHex && ObjectId.isValid(orderIdHex)) {
         await finalizePaidSession(session, new ObjectId(orderIdHex));
       }
@@ -407,7 +438,7 @@ export const handleStripeWebhook = async (
     }
     case "checkout.session.async_payment_failed": {
       const session = event.data.object as Stripe.Checkout.Session;
-      const orderIdHex = session.metadata?.orderId;
+      const orderIdHex = session.metadata?.orderId ?? session.client_reference_id;
       if (orderIdHex && ObjectId.isValid(orderIdHex)) {
         const orderId = new ObjectId(orderIdHex);
         await markOrderPaymentOutcome(orderId, "failed");
@@ -417,11 +448,12 @@ export const handleStripeWebhook = async (
     }
     case "checkout.session.expired": {
       const session = event.data.object as Stripe.Checkout.Session;
-      const orderIdHex = session.metadata?.orderId;
+      const orderIdHex = session.metadata?.orderId ?? session.client_reference_id;
       if (orderIdHex && ObjectId.isValid(orderIdHex)) {
         const orderId = new ObjectId(orderIdHex);
         await markOrderPaymentOutcome(orderId, "cancelled");
         await markPaymentOutcome(orderId, "cancelled");
+        await releaseOrderStock(orderId);
       }
       return { received: true, handled: event.type };
     }

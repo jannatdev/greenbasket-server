@@ -1,5 +1,6 @@
 import { Router } from "express";
 
+import { requireAdmin, requireCustomer } from "../../middlewares/auth.js";
 import {
   createCheckoutSessionHandler,
   listPaymentsHandler,
@@ -12,13 +13,17 @@ const router = Router();
  * GET /api/v1/payment
  * Payment records for the admin Transactions page (newest first).
  */
-router.get("/", listPaymentsHandler);
+router.get("/", requireAdmin, listPaymentsHandler);
 
 /**
  * POST /api/v1/payment/create-checkout-session
  * Body: { orderId } -> creates the Stripe Checkout Session for that order.
  */
-router.post("/create-checkout-session", createCheckoutSessionHandler);
+router.post(
+  "/create-checkout-session",
+  requireCustomer,
+  createCheckoutSessionHandler,
+);
 
 /**
  * POST /api/v1/payment/verify
@@ -26,6 +31,6 @@ router.post("/create-checkout-session", createCheckoutSessionHandler);
  * (The webhook at POST /api/v1/payment/webhook is registered in app.ts
  * so it can read the raw request body.)
  */
-router.post("/verify", verifyPaymentHandler);
+router.post("/verify", requireCustomer, verifyPaymentHandler);
 
 export default router;

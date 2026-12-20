@@ -17,6 +17,8 @@ export interface AuthUser {
   name: string;
   email: string;
   role: AuthRole | string;
+  /** Whether the account is active (defaults to true for legacy users). */
+  isActive: boolean;
   /** Assigned store id for store managers, `null` for everybody else. */
   storeId: string | null;
 }
@@ -48,6 +50,7 @@ interface UserDoc {
   name?: string;
   email?: string;
   role?: string;
+  isActive?: boolean;
   storeId?: ObjectId | string | null;
 }
 
@@ -145,6 +148,7 @@ export const resolveAuthUser = async (req: Request): Promise<AuthUser | null> =>
     name: user.name ?? "",
     email: user.email ?? "",
     role: user.role ?? "normal-user",
+    isActive: user.isActive !== false,
     storeId: readStoreId(user.storeId),
   };
 };
@@ -191,6 +195,66 @@ export const requireManager: RequestHandler = async (
     }
     if (auth.role !== "store-manager") {
       reject(res, 403, "Only store managers can manage this resource.");
+      return;
+    }
+    if (!auth.isActive) {
+      reject(
+        res,
+        403,
+        "Your store manager account is currently inactive. Please contact an administrator.",
+      );
+      return;
+    }
+    req.auth = auth;
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Requires a signed-in customer (the shopping role). The cart, order
+ * placement and order history are customer-only: managers and admins
+ * manage the platform, they do not check out here.
+ */
+export const requireCustomer: RequestHandler = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const auth = await resolveAuthUser(req);
+    if (!auth) {
+      reject(res, 401, "Your session has expired. Please sign in again.");
+      return;
+    }
+    if (auth.role !== "normal-user") {
+      reject(res, 403, "Only customer accounts can access this resource.");
+      return;
+    }
+    req.auth = auth;
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Requires a signed-in platform administrator (`admin` role).
+ */
+export const requireAdmin: RequestHandler = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const auth = await resolveAuthUser(req);
+    if (!auth) {
+      reject(res, 401, "Your session has expired. Please sign in again.");
+      return;
+    }
+    if (auth.role !== "admin") {
+      reject(res, 403, "Only administrators can access this resource.");
       return;
     }
     req.auth = auth;

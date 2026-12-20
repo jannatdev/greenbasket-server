@@ -30,7 +30,10 @@ export const createCheckoutSessionHandler = async (
 ): Promise<void> => {
   try {
     const orderId = (req.body as { orderId?: unknown } | undefined)?.orderId;
-    const { sessionId, checkoutUrl } = await createCheckoutSession(orderId);
+    const { sessionId, checkoutUrl } = await createCheckoutSession(
+      orderId,
+      req.auth!.id,
+    );
     res.status(201).json({
       success: true,
       message: "Checkout session created successfully",
@@ -52,7 +55,7 @@ export const verifyPaymentHandler = async (
   try {
     const sessionId = (req.body as { sessionId?: unknown } | undefined)
       ?.sessionId;
-    const data = await verifyCheckoutSession(sessionId);
+    const data = await verifyCheckoutSession(sessionId, req.auth!.id);
     res.status(200).json({
       success: true,
       message: data.message,

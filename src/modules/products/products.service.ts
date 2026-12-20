@@ -225,7 +225,10 @@ const attachStores = async (
   if (storeIds.length === 0) return products;
 
   const stores = await getStoresCollection()
-    .find({ _id: { $in: storeIds.map((id) => new ObjectId(id)) } })
+    .find(
+      { _id: { $in: storeIds.map((id) => new ObjectId(id)) } },
+      { projection: { managerId: 0, createdAt: 0, updatedAt: 0 } },
+    )
     .toArray();
   const byId = new Map(stores.map((store) => [store._id.toHexString(), store]));
 

@@ -6,6 +6,7 @@ import connectDB from "./config/db.js";
 import { ensureProductIndexes } from "./modules/products/products.module.js";
 import { ensureOrderIndexes } from "./modules/orders/orders.module.js";
 import { ensurePaymentIndexes } from "./modules/payment/payment.module.js";
+import { ensureCartIndexes } from "./modules/carts/carts.module.js";
 import {
   adoptLegacyDataForSingleStore,
   ensureStoreIndexes,
@@ -23,6 +24,7 @@ const startServer = async (): Promise<void> => {
       await ensureProductIndexes();
       await ensureOrderIndexes();
       await ensurePaymentIndexes();
+      await ensureCartIndexes();
       await ensureStoreIndexes();
       // Link pre-existing store-less products/orders when exactly one
       // store exists (single-store database from before the stores module).

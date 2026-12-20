@@ -81,6 +81,8 @@ export interface OrderItem {
 /** Shape of a document stored in the `orders` collection. */
 export interface OrderDocument {
   _id?: ObjectId;
+  /** Unique human-readable order number (e.g. "GB-9F2C11AB"). */
+  orderNumber?: string;
   /** Better Auth user id (string) when the customer was signed in. */
   userId?: string | null;
   customerName: string;
@@ -106,6 +108,8 @@ export interface OrderDocument {
   paymentMethod: OrderPaymentMethod;
   paymentStatus: OrderPaymentStatus;
   status: OrderStatus;
+  /** True once inventory stock has been atomically reserved for this order. */
+  stockReserved?: boolean;
   /** Stripe Checkout Session id once a session has been created. */
   stripeSessionId?: string | null;
   paidAt?: Date | null;
@@ -122,6 +126,7 @@ export const getOrdersCollection = (): Collection<OrderDocument> =>
 /** Creates the indexes used by order lookups (idempotent). */
 export const ensureOrderIndexes = async (): Promise<void> => {
   await getOrdersCollection().createIndexes([
+    { key: { orderNumber: 1 }, unique: true, sparse: true },
     { key: { createdAt: -1 } },
     { key: { userId: 1, createdAt: -1 } },
     { key: { paymentStatus: 1 } },

@@ -9,6 +9,8 @@ import {
   type OrderStatus,
 } from "./orders.model.js";
 import { getProductsCollection, type ProductDocument } from "../products/products.model.js";
+import { getStoresCollection } from "../stores/stores.model.js";
+import { getPaymentsCollection } from "../payment/payment.model.js";
 
 /** Error carrying the HTTP status the controller should respond with. */
 export class OrderError extends Error {
@@ -212,6 +214,7 @@ const validate = (body: unknown): ValidatedOrder => {
  */
 export const buildOrderItems = async (
   requested: Array<{ productId: ObjectId; quantity: number }>,
+  options: { skipStockCheck?: boolean } = {},
 ): Promise<{ items: OrderItem[]; totals: PricingTotals }> => {
   const products = await getProductsCollection()
     .find({ _id: { $in: requested.map((entry) => entry.productId) } })
@@ -225,6 +228,32 @@ export const buildOrderItems = async (
       byId.set(product._id.toHexString(), product as ProductDocument & { _id: ObjectId });
     }
   }
+
+  // Check store active status so paused stores do not accept new orders.
+  const activeByStore = new Map<string, boolean>();
+  if (!options.skipStockCheck) {
+    const storeIds = [
+      ...new Set(
+        products
+          .map((product) => product.storeId)
+          .filter((id): id is ObjectId => Boolean(id))
+          .map((id) => id.toHexString()),
+      ),
+    ];
+    if (storeIds.length > 0) {
+      const stores = await getStoresCollection()
+        .find({ _id: { $in: storeIds.map((id) => new ObjectId(id)) } })
+        .project<{ _id: ObjectId; isActive?: boolean; storeName: string }>({
+          isActive: 1,
+          storeName: 1,
+        })
+        .toArray();
+      for (const store of stores) {
+        activeByStore.set(store._id.toHexString(), store.isActive !== false);
+      }
+    }
+  }
+
   const items: OrderItem[] = [];
 
   for (const entry of requested) {
@@ -235,9 +264,20 @@ export const buildOrderItems = async (
     if (!product.isAvailable) {
       throw new OrderError(`"${product.name}" is no longer available.`);
     }
-    if (product.stock < entry.quantity) {
+    if (
+      !options.skipStockCheck &&
+      product.storeId &&
+      activeByStore.get(product.storeId.toHexString()) === false
+    ) {
+      throw new OrderError(
+        `The store selling "${product.name}" is temporarily closed for new orders.`,
+        409,
+      );
+    }
+    if (!options.skipStockCheck && product.stock < entry.quantity) {
       throw new OrderError(
         `Only ${product.stock} unit(s) of "${product.name}" are in stock.`,
+        409,
       );
     }
 
@@ -262,14 +302,103 @@ export const buildOrderItems = async (
 };
 
 /**
+ * Atomically decrements stock for every item in an order. If any item
+ * runs out of stock concurrently, all prior decrements in the batch are
+ * rolled back so inventory stays consistent without requiring a replica set.
+ */
+export const reserveOrderStock = async (items: OrderItem[]): Promise<void> => {
+  const collection = getProductsCollection();
+  const reserved: Array<{ productId: ObjectId; quantity: number }> = [];
+
+  try {
+    for (const item of items) {
+      const updated = await collection.updateOne(
+        {
+          _id: item.productId,
+          isAvailable: true,
+          stock: { $gte: item.quantity },
+        },
+        {
+          $inc: { stock: -item.quantity },
+          $set: { updatedAt: new Date() },
+        },
+      );
+
+      if (updated.modifiedCount === 0) {
+        const latest = await collection.findOne({ _id: item.productId });
+        if (!latest) {
+          throw new OrderError(`"${item.name}" is no longer available.`, 404);
+        }
+        if (!latest.isAvailable) {
+          throw new OrderError(`"${item.name}" is no longer available.`, 409);
+        }
+        throw new OrderError(
+          `Only ${latest.stock} unit(s) of "${item.name}" are in stock.`,
+          409,
+        );
+      }
+
+      reserved.push({ productId: item.productId, quantity: item.quantity });
+    }
+  } catch (error) {
+    if (reserved.length > 0) {
+      await Promise.allSettled(
+        reserved.map((entry) =>
+          collection.updateOne(
+            { _id: entry.productId },
+            {
+              $inc: { stock: entry.quantity },
+              $set: { updatedAt: new Date() },
+            },
+          ),
+        ),
+      );
+    }
+    throw error;
+  }
+};
+
+/**
+ * Restores reserved inventory stock when an unpaid order is cancelled or
+ * its checkout session expires. Atomic on `stockReserved: true` so
+ * repeated callbacks can never restore stock twice.
+ */
+export const releaseOrderStock = async (orderId: ObjectId): Promise<void> => {
+  const updated = await getOrdersCollection().findOneAndUpdate(
+    { _id: orderId, stockReserved: true, paymentStatus: { $ne: "paid" } },
+    { $set: { stockReserved: false, updatedAt: new Date() } },
+    { returnDocument: "before" },
+  );
+  if (!updated || updated.items.length === 0) return;
+
+  const products = getProductsCollection();
+  await Promise.allSettled(
+    updated.items.map((item) =>
+      products.updateOne(
+        { _id: item.productId },
+        {
+          $inc: { stock: item.quantity },
+          $set: { updatedAt: new Date() },
+        },
+      ),
+    ),
+  );
+};
+
+/**
  * Creates an order in MongoDB with `paymentStatus: "unpaid"`.
+ * Atomically reserves product stock so inventory cannot be oversold.
  * Used by POST /api/v1/orders - the only place order totals are produced.
  */
 export const createOrder = async (body: unknown): Promise<OrderDocument> => {
   const data = validate(body);
   const { items, totals } = await buildOrderItems(data.requestedItems);
 
+  await reserveOrderStock(items);
+
   const now = new Date();
+  const orderId = new ObjectId();
+  const generatedOrderNumber = `GB-${orderId.toHexString().slice(-8).toUpperCase()}`;
 
   // One store per order when every item came from the same store —
   // lets the manager query orders with a single indexed field.
@@ -283,6 +412,8 @@ export const createOrder = async (body: unknown): Promise<OrderDocument> => {
   ];
 
   const document: OrderDocument = {
+    _id: orderId,
+    orderNumber: generatedOrderNumber,
     userId: data.userId,
     customerName: data.customerName,
     customerPhone: data.customerPhone,
@@ -294,6 +425,7 @@ export const createOrder = async (body: unknown): Promise<OrderDocument> => {
     paymentMethod: data.paymentMethod,
     paymentStatus: "unpaid",
     status: "pending",
+    stockReserved: true,
     stripeSessionId: null,
     paidAt: null,
     createdAt: now,
@@ -301,8 +433,22 @@ export const createOrder = async (body: unknown): Promise<OrderDocument> => {
   };
   if (data.customerNotes) document.customerNotes = data.customerNotes;
 
-  const result = await getOrdersCollection().insertOne(document);
-  return { ...document, _id: result.insertedId };
+  try {
+    await getOrdersCollection().insertOne(document);
+    return document;
+  } catch (error) {
+    // Roll back stock reservation if the order write fails.
+    const products = getProductsCollection();
+    await Promise.allSettled(
+      items.map((item) =>
+        products.updateOne(
+          { _id: item.productId },
+          { $inc: { stock: item.quantity }, $set: { updatedAt: new Date() } },
+        ),
+      ),
+    );
+    throw error;
+  }
 };
 
 /** Fetches one order by id. Throws 404 when it does not exist. */
@@ -332,6 +478,9 @@ export const recalculateOrder = async (
       productId: item.productId,
       quantity: item.quantity,
     })),
+    // When stock was already reserved during order creation, avoid
+    // rejecting the customer's own reserved units during payment startup.
+    { skipStockCheck: Boolean(order.stockReserved) },
   );
 
 /** Persists freshly recalculated items/totals when the amount changed. */
@@ -399,6 +548,7 @@ export const markOrderPaymentOutcome = async (
  * extra schema field required).
  */
 export const orderNumber = (order: OrderDocument): string =>
+  order.orderNumber ??
   `GB-${order._id ? order._id.toHexString().slice(-8).toUpperCase() : "????????"}`;
 
 /** An order as returned by the API, with its display order number. */
@@ -499,11 +649,206 @@ export const updateOrderStatus = async (
       `An order cannot move from "${current}" to "${status}".`,
     );
   }
+  if (status === "cancelled" && order.paymentStatus === "paid") {
+    throw new OrderError(
+      "Paid orders cannot be cancelled without processing a refund first.",
+      409,
+    );
+  }
 
+  const now = new Date();
   await getOrdersCollection().updateOne(
     { _id },
-    { $set: { status, updatedAt: new Date() } },
+    { $set: { status, updatedAt: now } },
   );
 
-  return toView({ ...order, status, updatedAt: new Date() });
+  if (status === "cancelled") {
+    await releaseOrderStock(_id);
+  }
+
+  return toView({ ...order, status, updatedAt: now });
+};
+
+/** An order as returned to its owning customer. */
+export interface CustomerOrderView extends OrderView {
+  /** Store the order belongs to (joined from `stores`). */
+  storeName: string | null;
+  storeAddress: string | null;
+  /** Stripe PaymentIntent id when the order was paid online. */
+  transactionId: string | null;
+}
+
+/**
+ * Adds the customer-facing extras to order documents: store
+ * information (top-level `storeId`, falling back to the per-item
+ * snapshot) and the payment transaction id. Two batched queries cover
+ * any number of orders.
+ */
+export const enrichCustomerOrders = async (
+  orders: OrderDocument[],
+): Promise<CustomerOrderView[]> => {
+  if (orders.length === 0) return [];
+
+  // Store lookup — one query for every distinct store in the batch.
+  const storeIds = new Set<string>();
+  for (const order of orders) {
+    if (order.storeId) storeIds.add(order.storeId.toHexString());
+    for (const item of order.items) {
+      if (item.storeId) storeIds.add(item.storeId.toHexString());
+    }
+  }
+  const stores = new Map<string, { storeName: string; address: string }>();
+  if (storeIds.size > 0) {
+    const docs = await getStoresCollection()
+      .find({ _id: { $in: [...storeIds].map((id) => new ObjectId(id)) } })
+      .project<{ _id: ObjectId; storeName: string; address: string }>({
+        storeName: 1,
+        address: 1,
+      })
+      .toArray();
+    for (const doc of docs) {
+      stores.set(doc._id.toHexString(), {
+        storeName: doc.storeName,
+        address: doc.address,
+      });
+    }
+  }
+
+  // Transaction ids — Stripe payment rows written by the payment flow.
+  const orderIds = orders
+    .map((order) => order._id)
+    .filter((id): id is ObjectId => Boolean(id));
+  const payments = await getPaymentsCollection()
+    .find({ orderId: { $in: orderIds } })
+    .project<{ orderId: ObjectId; paymentIntent?: string }>({
+      orderId: 1,
+      paymentIntent: 1,
+    })
+    .toArray();
+  const transactions = new Map<string, string | null>();
+  for (const payment of payments) {
+    transactions.set(payment.orderId.toHexString(), payment.paymentIntent ?? null);
+  }
+
+  return orders.map((order) => {
+    let storeName: string | null = null;
+    let storeAddress: string | null = null;
+
+    if (order.storeId) {
+      const store = stores.get(order.storeId.toHexString());
+      storeName = store?.storeName ?? null;
+      storeAddress = store?.address ?? null;
+    } else {
+      // Legacy/multi-store orders: derive attribution from item snapshots.
+      const itemStoreIds = [
+        ...new Set(
+          order.items
+            .map((item) => item.storeId?.toHexString())
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ];
+      if (itemStoreIds.length === 1) {
+        const store = stores.get(itemStoreIds[0]);
+        storeName = store?.storeName ?? null;
+        storeAddress = store?.address ?? null;
+      } else if (itemStoreIds.length > 1) {
+        storeName = "Multiple stores";
+      }
+    }
+
+    return {
+      ...toView(order),
+      storeName,
+      storeAddress,
+      transactionId:
+        order._id
+          ? (transactions.get(order._id.toHexString()) ?? null)
+          : null,
+    };
+  });
+};
+
+/**
+ * GET /api/v1/orders/mine — every order placed by the signed-in
+ * customer, newest first (ownership comes from the session, never from
+ * the request).
+ */
+export const getCustomerOrders = async (
+  userId: string,
+): Promise<CustomerOrderView[]> => {
+  const orders = await getOrdersCollection()
+    .find({ userId })
+    .sort({ createdAt: -1 })
+    // Safety cap: the dashboard paginates client-side over this window.
+    .limit(200)
+    .toArray();
+  return enrichCustomerOrders(orders);
+};
+
+/**
+ * PATCH /api/v1/orders/:id/cancel — customer-initiated cancellation.
+ * Only the owning customer may cancel, only while the status still
+ * allows it (same transition map the manager uses), and never for an
+ * already-paid order (no refund is ever recorded without a verified
+ * refund process). Throws 404 for orders that are not the caller's, so
+ * other customers' order ids cannot be probed.
+ */
+export const cancelCustomerOrder = async (
+  orderId: string,
+  userId: string,
+): Promise<CustomerOrderView> => {
+  if (!ObjectId.isValid(orderId)) {
+    throw new OrderError("Invalid order id.", 400);
+  }
+
+  const _id = new ObjectId(orderId);
+  const order = await getOrdersCollection().findOne({ _id });
+  if (!order || !order.userId || order.userId !== userId) {
+    throw new OrderError("Order not found.", 404);
+  }
+
+  const current = order.status ?? "pending";
+  if (current === "cancelled") {
+    throw new OrderError("This order has already been cancelled.");
+  }
+  if (current !== "pending") {
+    throw new OrderError(
+      `Only pending orders can be cancelled. This order is already "${current}".`,
+      409,
+    );
+  }
+  if (order.paymentStatus === "paid") {
+    throw new OrderError(
+      "This order has already been paid and cannot be cancelled online. Please contact support for assistance.",
+      409,
+    );
+  }
+
+  const now = new Date();
+  // Atomic check ensures a manager cannot advance the order between read
+  // and write while still allowing the customer to cancel it.
+  const result = await getOrdersCollection().updateOne(
+    { _id, userId, status: "pending", paymentStatus: { $ne: "paid" } },
+    { $set: { status: "cancelled", updatedAt: now } },
+  );
+  if (result.modifiedCount === 0) {
+    const fresh = await getOrdersCollection().findOne({ _id });
+    if (fresh?.status === "cancelled") {
+      const [view] = await enrichCustomerOrders([fresh]);
+      return view!;
+    }
+    throw new OrderError(
+      `This order can no longer be cancelled${
+        fresh ? ` — it is now "${fresh.status ?? "pending"}".` : "."
+      }`,
+      409,
+    );
+  }
+
+  await releaseOrderStock(_id);
+
+  const [view] = await enrichCustomerOrders([
+    { ...order, status: "cancelled", stockReserved: false, updatedAt: now },
+  ]);
+  return view!;
 };
