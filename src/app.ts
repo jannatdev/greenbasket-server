@@ -6,7 +6,8 @@ import router from './route/index.js';
 import { UPLOAD_DIR } from './route/upload.route.js';
 import globalErrorHandler from './middlewares/globalErrorHandler.js';
 import { stripeWebhookHandler } from './modules/payment/payment.module.js';
-
+import path from "path";
+import cookieParser from "cookie-parser";
 const app:Application = express();
 
 // Browser origins allowed to call the API.
@@ -60,14 +61,15 @@ app.use(express.urlencoded({ extended: true }));
 // Uploaded images — POST /api/v1/upload/profile saves them into UPLOAD_DIR
 // and returns URLs like http://localhost:8000/uploads/<file>.png
 
-import path from "path";
+
+
 
 app.use(
   "/uploads",
   express.static(path.join(process.cwd(), "uploads"))
 );
 
-
+app.use(cookieParser());
 
 app.get('/', (req:Request, res:Response) => {
   res.status(200).json({

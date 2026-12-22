@@ -15,6 +15,11 @@ interface EnvConfig {
    * without a Bearer token. Defaults to `APP_BASE_URL`.
    */
   AUTH_BASE_URL: string;
+  /**
+   * Stock level at or below which a product counts as "low stock" on
+   * the store manager dashboard (`LOW_STOCK_THRESHOLD` env var).
+   */
+  LOW_STOCK_THRESHOLD: number;
 }
 
 export const env: EnvConfig = {
@@ -38,4 +43,10 @@ export const env: EnvConfig = {
     process.env.APP_BASE_URL ||
     "http://localhost:3000"
   ).replace(/\/+$/, ""),
+  // Low-stock alert level for the manager dashboard; falls back to 10
+  // when the variable is missing or not a positive number.
+  LOW_STOCK_THRESHOLD:
+    Number(process.env.LOW_STOCK_THRESHOLD) > 0
+      ? Number(process.env.LOW_STOCK_THRESHOLD)
+      : 10,
 };

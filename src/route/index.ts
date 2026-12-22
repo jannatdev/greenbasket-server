@@ -1,4 +1,11 @@
 import { Router } from 'express';
+import { AuthRoutes } from "../modules/auth/auth.route.js";
+
+import {
+  authenticate,
+  authorize,
+} from "../middlewares/auth.middlewares.js";
+
 
 import uploadRouter from './upload.route.js';
 import adminRouter from '../modules/admin/admin.route.js';
@@ -38,5 +45,56 @@ router.use('/orders', ordersModule);
 
 // Payments - POST /api/v1/payment/create-checkout-session and /verify
 router.use('/payment', paymentModule);
+
+
+
+
+
+// Authentication routes
+router.use("/auth", AuthRoutes);
+
+// =============== ADMIN DASHBOARD ===============
+
+router.get(
+  "/admin/dashboard",
+  authenticate,
+  authorize("admin"),
+  (req, res) => {
+    res.status(200).json({
+      success: true,
+      message: "Welcome to Admin Dashboard",
+    });
+  }
+);
+
+// =============== STORE MANAGER DASHBOARD ===============
+
+router.get(
+  "/manager/dashboard",
+  authenticate,
+  authorize("store-manager"),
+  (req, res) => {
+    res.status(200).json({
+      success: true,
+      message: "Welcome to Store Manager Dashboard",
+    });
+  }
+);
+
+// =============== CUSTOMER DASHBOARD ===============
+
+router.get(
+  "/customer/dashboard",
+  authenticate,
+  authorize("normal-user"),
+  (req, res) => {
+    res.status(200).json({
+      success: true,
+      message: "Welcome to Customer Dashboard",
+    });
+  }
+);
+
+
 
 export default router;

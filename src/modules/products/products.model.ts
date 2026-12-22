@@ -71,5 +71,7 @@ export const ensureProductIndexes = async (): Promise<void> => {
     { key: { createdAt: -1 } },
     // Store-scoped listings (manager dashboard and per-store shop).
     { key: { storeId: 1, createdAt: -1 } },
+    // Manager overview `$facet`: availability/stock buckets per store.
+    { key: { storeId: 1, isAvailable: 1, stock: 1 } },
   ]);
 };

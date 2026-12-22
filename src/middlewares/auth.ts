@@ -3,6 +3,7 @@ import { ObjectId } from "mongodb";
 
 import { getDb } from "../config/db.js";
 import { env } from "../config/env.js";
+import { isJwtLike, verifyToken } from "../modules/auth/auth.utils.js";
 
 /**
  * Roles that Better Auth can store on a user (see `lib/auth.ts` in the
@@ -121,17 +122,46 @@ const readStoreId = (value: UserDoc["storeId"]): string | null => {
 };
 
 /**
+ * Verifies a JWT issued by `POST /api/v1/auth/login` (or the session
+ * exchange) and returns the user id it names, or `null` when the token
+ * is expired/tampered with or carries no usable id.
+ */
+const userIdFromJwt = (token: string): string | null => {
+  try {
+    const decoded = verifyToken(token);
+    if (typeof decoded === "string" || !decoded.userId) return null;
+    return String(decoded.userId);
+  } catch {
+    return null;
+  }
+};
+
+/** Reads the httpOnly `accessToken` JWT cookie set at login, if present. */
+const jwtFromCookie = (req: Request): string | null => {
+  const cookie = req.cookies?.accessToken;
+  return typeof cookie === "string" && cookie ? cookie : null;
+};
+
+/**
  * Resolves the authenticated caller. Order of trust:
- * 1. `Authorization: Bearer <token>` verified against MongoDB.
- * 2. The Better Auth session cookie forwarded to the auth route.
- * Returns `null` when neither proves a live session.
+ * 1. `Authorization: Bearer <token>` — a JWT is verified by signature,
+ *    an opaque token is verified against the `session` collection.
+ * 2. The httpOnly `accessToken` JWT cookie set at login/exchange.
+ * 3. The Better Auth session cookie forwarded to the auth route.
+ * Returns `null` when none of them proves a live session.
  */
 export const resolveAuthUser = async (req: Request): Promise<AuthUser | null> => {
   let userId: string | null = null;
 
   const token = readBearerToken(req);
   if (token) {
-    userId = await userIdFromToken(token);
+    userId = isJwtLike(token)
+      ? userIdFromJwt(token)
+      : await userIdFromToken(token);
+  }
+  if (!userId) {
+    const jwt = jwtFromCookie(req);
+    if (jwt) userId = userIdFromJwt(jwt);
   }
   if (!userId) {
     userId = await userIdFromCookie(req);

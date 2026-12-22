@@ -134,5 +134,8 @@ export const ensureOrderIndexes = async (): Promise<void> => {
     // Store manager order listing (`GET /orders/store/me`).
     { key: { storeId: 1, createdAt: -1 } },
     { key: { "items.storeId": 1 } },
+    // Dashboard aggregations: status facets per store / per item store.
+    { key: { storeId: 1, status: 1 } },
+    { key: { "items.storeId": 1, status: 1 } },
   ]);
 };
