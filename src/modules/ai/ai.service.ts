@@ -14,6 +14,7 @@ import type {
   RecommendedProduct,
 } from "./ai.model.js";
 
+
 /**
  * Failure raised by the assistant service with an HTTP status the
  * controller can forward. `message` is always customer-safe: raw Gemini

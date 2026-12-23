@@ -9,6 +9,8 @@ interface EnvConfig {
   IMGBB_API_KEY: string;
   /** Frontend origin used for Stripe success/cancel redirects. */
   APP_BASE_URL: string;
+  GEMINI_API_KEY: string;
+  GEMINI_MODEL: string;
   /**
    * Origin of the Next.js app that hosts Better Auth
    * (`/api/auth/*`). Used to verify a session cookie that was sent
@@ -49,4 +51,7 @@ export const env: EnvConfig = {
     Number(process.env.LOW_STOCK_THRESHOLD) > 0
       ? Number(process.env.LOW_STOCK_THRESHOLD)
       : 10,
+
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY || "",
+GEMINI_MODEL: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
 };
