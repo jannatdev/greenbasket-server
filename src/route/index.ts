@@ -16,7 +16,6 @@ import ordersModule from '../modules/orders/orders.module.js';
 import paymentModule from '../modules/payment/payment.module.js';
 import storesModule from '../modules/stores/stores.module.js';
 import cartsModule from '../modules/carts/carts.module.js';
-import aiRouter from "../modules/ai/ai.route.js";
 
 const router = Router();
 
@@ -97,6 +96,5 @@ router.get(
 );
 
 
-router.use("/ai", aiRouter);
 
 export default router;
