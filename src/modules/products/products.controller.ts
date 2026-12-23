@@ -6,8 +6,10 @@ import { resolveOrCreateManagerStore } from "../stores/stores.service.js";
 import {
   ProductError,
   createProduct,
+  deleteProduct,
   getProductById,
   getProducts,
+  updateProduct,
 } from "./products.service.js";
 
 /** Responds with a consistent JSON error payload. */
@@ -16,6 +18,12 @@ const sendError = (res: Response, error: unknown): void => {
   const message =
     error instanceof Error ? error.message : "Something went wrong.";
   res.status(statusCode).json({ success: false, message });
+};
+
+/** Reads a single route param as a string (Express 5 allows repeats). */
+const paramId = (req: Request): string => {
+  const raw = req.params.id;
+  return Array.isArray(raw) ? (raw[0] ?? "") : (raw ?? "");
 };
 
 /**
@@ -42,11 +50,42 @@ export const getProductHandler = async (
   res: Response,
 ): Promise<void> => {
   try {
-    // Express 5 types params as `string | string[]` (repeated params).
-    const rawId = req.params.id;
-    const id = Array.isArray(rawId) ? rawId[0] : rawId;
-    const product = await getProductById(id ?? "");
+    const product = await getProductById(paramId(req));
     res.status(200).json({ success: true, product });
+  } catch (error) {
+    sendError(res, error);
+  }
+};
+
+/**
+ * PATCH /api/v1/products/:id — updates a product in the manager's own
+ * store (validated in the service; other stores are rejected with 403).
+ */
+export const updateProductHandler = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const store = await resolveOrCreateManagerStore(req.auth!);
+    const product = await updateProduct(paramId(req), req.body, store._id);
+    res.status(200).json({ success: true, product });
+  } catch (error) {
+    sendError(res, error);
+  }
+};
+
+/**
+ * DELETE /api/v1/products/:id — removes a product from the manager's
+ * own store.
+ */
+export const deleteProductHandler = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const store = await resolveOrCreateManagerStore(req.auth!);
+    const name = await deleteProduct(paramId(req), store._id);
+    res.status(200).json({ success: true, message: `"${name}" was deleted.` });
   } catch (error) {
     sendError(res, error);
   }

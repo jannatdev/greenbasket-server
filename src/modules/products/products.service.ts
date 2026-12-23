@@ -1,4 +1,4 @@
-import { ObjectId, type Filter } from "mongodb";
+import { ObjectId, type Filter, type UpdateFilter } from "mongodb";
 
 import {
   PRODUCT_CATEGORIES,
@@ -125,6 +125,34 @@ const validate = (body: unknown): ValidatedProduct => {
 };
 
 /**
+ * Picks a slug derived from `baseSlug` that no other product uses
+ * (`excludeId` keeps the product being updated out of its own check).
+ */
+const uniqueSlugFor = async (
+  baseSlug: string,
+  excludeId?: ObjectId,
+): Promise<string> => {
+  const collection = getProductsCollection();
+  const taken = (slug: string) =>
+    collection.findOne(
+      { slug, ...(excludeId ? { _id: { $ne: excludeId } } : {}) },
+      { projection: { _id: 1 } },
+    );
+
+  let slug = baseSlug;
+  let attempt = 1;
+  while (await taken(slug)) {
+    attempt += 1;
+    if (attempt > 10) {
+      slug = `${baseSlug}-${Date.now()}`;
+      break;
+    }
+    slug = `${baseSlug}-${attempt}`;
+  }
+  return slug;
+};
+
+/**
  * Creates a product with a unique slug derived from its name.
  * The store comes from the authenticated manager's session — a
  * `storeId` in the request body is never trusted.
@@ -136,18 +164,7 @@ export const createProduct = async (
 ): Promise<ProductDocument> => {
   const data = validate(body);
   const collection = getProductsCollection();
-
-  const baseSlug = slugify(data.name) || "product";
-  let slug = baseSlug;
-  let attempt = 1;
-  while (await collection.findOne({ slug }, { projection: { _id: 1 } })) {
-    attempt += 1;
-    if (attempt > 10) {
-      slug = `${baseSlug}-${Date.now()}`;
-      break;
-    }
-    slug = `${baseSlug}-${attempt}`;
-  }
+  const slug = await uniqueSlugFor(slugify(data.name) || "product");
 
   const now = new Date();
   const document: ProductDocument = {
@@ -191,6 +208,84 @@ export const getProductById = async (
 
   const store = await findStoreById(product.storeId);
   return store ? { ...product, store } : product;
+};
+
+/**
+ * Loads a product by id and enforces that it belongs to the manager's
+ * own store, so a manager can never touch another store's catalogue.
+ * Used by PATCH / DELETE /api/v1/products/:id.
+ */
+const findOwnedProduct = async (
+  id: string,
+  storeId?: ObjectId | null,
+): Promise<ProductDocument> => {
+  if (!ObjectId.isValid(id)) {
+    throw new ProductError("Invalid product id.", 400);
+  }
+
+  const product = await getProductsCollection().findOne({
+    _id: new ObjectId(id),
+  });
+  if (!product) {
+    throw new ProductError("Product not found.", 404);
+  }
+  if (!storeId || !product.storeId || !product.storeId.equals(storeId)) {
+    throw new ProductError(
+      "You can only manage products that belong to your own store.",
+      403,
+    );
+  }
+  return product;
+};
+
+/**
+ * Updates a product the signed-in manager owns with the full validated
+ * payload (the edit form always submits every field). The slug is only
+ * regenerated when the name actually changed, and `createdAt` is kept.
+ * Used by PATCH /api/v1/products/:id.
+ */
+export const updateProduct = async (
+  id: string,
+  body: unknown,
+  storeId?: ObjectId | null,
+): Promise<ProductDocument> => {
+  const existing = await findOwnedProduct(id, storeId);
+  const data = validate(body);
+  const collection = getProductsCollection();
+
+  const slug =
+    slugify(data.name) === slugify(existing.name)
+      ? existing.slug
+      : await uniqueSlugFor(slugify(data.name) || "product", existing._id);
+
+  const now = new Date();
+  const update: UpdateFilter<ProductDocument> = {
+    $set: { ...data, slug, updatedAt: now },
+  };
+  // An omitted discount clears the previous sale price.
+  if (data.discountPrice === undefined) {
+    update.$unset = { discountPrice: "" };
+  }
+
+  await collection.updateOne({ _id: existing._id }, update);
+
+  const updated: ProductDocument = { ...existing, ...data, slug, updatedAt: now };
+  // Mirror the $unset: the response must not keep a cleared discount.
+  if (data.discountPrice === undefined) delete updated.discountPrice;
+  return updated;
+};
+
+/**
+ * Deletes a product the signed-in manager owns.
+ * Used by DELETE /api/v1/products/:id.
+ */
+export const deleteProduct = async (
+  id: string,
+  storeId?: ObjectId | null,
+): Promise<string> => {
+  const existing = await findOwnedProduct(id, storeId);
+  await getProductsCollection().deleteOne({ _id: existing._id });
+  return existing.name;
 };
 
 export interface ProductFilters {

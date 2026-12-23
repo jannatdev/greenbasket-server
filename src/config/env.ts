@@ -20,6 +20,15 @@ interface EnvConfig {
    * the store manager dashboard (`LOW_STOCK_THRESHOLD` env var).
    */
   LOW_STOCK_THRESHOLD: number;
+  /**
+   * Google Gemini API key powering the AI grocery assistant
+   * (`GEMINI_API_KEY` env var). Server-only — never exposed to the
+   * frontend; an empty value makes the assistant answer with a friendly
+   * "not configured" error instead of crashing at startup.
+   */
+  GEMINI_API_KEY: string;
+  /** Gemini model id used by the assistant (`GEMINI_MODEL` env var). */
+  GEMINI_MODEL: string;
 }
 
 export const env: EnvConfig = {
@@ -49,4 +58,8 @@ export const env: EnvConfig = {
     Number(process.env.LOW_STOCK_THRESHOLD) > 0
       ? Number(process.env.LOW_STOCK_THRESHOLD)
       : 10,
+  // Gemini credentials for POST /api/v1/ai/chat. The key stays on the
+  // server (same rule as IMGBB/Stripe secrets above).
+  GEMINI_API_KEY: (process.env.GEMINI_API_KEY ?? "").trim(),
+  GEMINI_MODEL: (process.env.GEMINI_MODEL ?? "gemini-2.5-flash").trim(),
 };
