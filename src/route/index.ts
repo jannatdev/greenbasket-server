@@ -37,7 +37,7 @@ router.use('/carts', cartsModule);
 // Stores — GET/PATCH /api/v1/stores/mine · GET /api/v1/stores/:idOrSlug
 router.use('/stores', storesModule);
 
-// Products — POST /api/v1/products · GET /api/v1/products
+// Products — POST/GET /api/v1/products · GET/PATCH/DELETE /api/v1/products/:id
 router.use('/products', productsModule);
 
 // Orders - POST /api/v1/orders (place) and GET /api/v1/orders/:id (details)

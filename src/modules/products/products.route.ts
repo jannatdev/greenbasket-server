@@ -1,7 +1,13 @@
 import { Router } from "express";
 
 import { requireManager } from "../../middlewares/auth.js";
-import { createProductHandler, getProductHandler, getProductsHandler } from "./products.controller.js";
+import {
+  createProductHandler,
+  deleteProductHandler,
+  getProductHandler,
+  getProductsHandler,
+  updateProductHandler,
+} from "./products.controller.js";
 
 const router = Router();
 
@@ -16,5 +22,11 @@ router.get("/", getProductsHandler);
 
 /** GET /api/v1/products/:id — fetch a single product by id. */
 router.get("/:id", getProductHandler);
+
+/** PATCH /api/v1/products/:id — edit a product in the manager's own store. */
+router.patch("/:id", requireManager, updateProductHandler);
+
+/** DELETE /api/v1/products/:id — remove a product from the manager's own store. */
+router.delete("/:id", requireManager, deleteProductHandler);
 
 export default router;

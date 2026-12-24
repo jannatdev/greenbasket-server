@@ -1,4 +1,4 @@
-import { ObjectId, type Filter } from "mongodb";
+import { ObjectId, type Filter, type UpdateFilter } from "mongodb";
 
 import {
   PRODUCT_CATEGORIES,
@@ -160,6 +160,137 @@ export const createProduct = async (
   const result = await collection.insertOne(document);
 
   return { ...document, _id: result.insertedId };
+};
+
+/**
+ * Loads a product and checks it belongs to the manager's own store.
+ * Malformed ids are rejected (400); unknown ids and products owned by
+ * another store both read as 404 — the same convention as the orders
+ * service, so one manager can never probe another store's ids.
+ */
+const findOwnedProduct = async (
+  id: string,
+  storeId: ObjectId | null | undefined,
+): Promise<ProductDocument & { _id: ObjectId }> => {
+  if (!ObjectId.isValid(id)) {
+    throw new ProductError("Invalid product id.", 400);
+  }
+  if (!storeId) {
+    throw new ProductError("Product not found.", 404);
+  }
+
+  const product = await getProductsCollection().findOne({
+    _id: new ObjectId(id),
+  });
+  if (!product || !product._id) {
+    throw new ProductError("Product not found.", 404);
+  }
+  if (!product.storeId || !product.storeId.equals(storeId)) {
+    throw new ProductError("Product not found.", 404);
+  }
+
+  return product as ProductDocument & { _id: ObjectId };
+};
+
+/**
+ * Picks a slug that is unique across the collection, skipping `exclude`
+ * (the document being saved, so a rename keeps its own slug available).
+ */
+const uniqueSlugFor = async (
+  name: string,
+  excludeId?: ObjectId,
+): Promise<string> => {
+  const collection = getProductsCollection();
+  const baseSlug = slugify(name) || "product";
+  let slug = baseSlug;
+  let attempt = 1;
+
+  const taken = (candidate: string): Promise<unknown> =>
+    collection.findOne(
+      {
+        slug: candidate,
+        ...(excludeId ? { _id: { $ne: excludeId } } : {}),
+      },
+      { projection: { _id: 1 } },
+    );
+
+  while (await taken(slug)) {
+    attempt += 1;
+    if (attempt > 10) return `${baseSlug}-${Date.now()}`;
+    slug = `${baseSlug}-${attempt}`;
+  }
+  return slug;
+};
+
+/**
+ * PATCH /api/v1/products/:id — replaces the editable fields of a product
+ * in the manager's own store. The payload goes through the same
+ * validation as a create, so an edit can never weaken the rules. A
+ * cleared discount is removed from the document (`$unset`), not left
+ * behind with a stale value.
+ * Throws `ProductError` when the id is invalid (400) or the product is
+ * unknown or belongs to another store (404).
+ */
+export const updateProduct = async (
+  id: string,
+  body: unknown,
+  storeId: ObjectId | null | undefined,
+): Promise<ProductWithStore> => {
+  const existing = await findOwnedProduct(id, storeId);
+  const data = validate(body);
+
+  // Keep the public URL stable unless the name actually changed.
+  const slug =
+    data.name === existing.name
+      ? existing.slug
+      : await uniqueSlugFor(data.name, existing._id);
+
+  const update: UpdateFilter<ProductDocument> = {
+    $set: {
+      name: data.name,
+      description: data.description,
+      category: data.category,
+      unit: data.unit,
+      price: data.price,
+      stock: data.stock,
+      isAvailable: data.isAvailable,
+      image: data.image,
+      slug,
+      updatedAt: new Date(),
+      ...(data.discountPrice !== undefined
+        ? { discountPrice: data.discountPrice }
+        : {}),
+    },
+  };
+  // `validate` omits the field when it was cleared — drop the old value.
+  if (data.discountPrice === undefined) {
+    update.$unset = { discountPrice: "" };
+  }
+
+  await getProductsCollection().updateOne({ _id: existing._id }, update);
+
+  // Re-read so the response carries the joined store like GET does.
+  return getProductById(existing._id.toHexString());
+};
+
+/**
+ * DELETE /api/v1/products/:id — removes a product from the manager's
+ * own store (the server re-checks ownership; the client's claim is
+ * never trusted).
+ * Throws `ProductError` when the id is invalid (400) or the product is
+ * unknown or belongs to another store (404).
+ */
+export const deleteProduct = async (
+  id: string,
+  storeId: ObjectId | null | undefined,
+): Promise<void> => {
+  const existing = await findOwnedProduct(id, storeId);
+  const result = await getProductsCollection().deleteOne({
+    _id: existing._id,
+  });
+  if (result.deletedCount === 0) {
+    throw new ProductError("Product not found.", 404);
+  }
 };
 
 /** A product document as returned by the API, with its store when linked. */
