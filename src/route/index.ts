@@ -16,6 +16,7 @@ import ordersModule from '../modules/orders/orders.module.js';
 import paymentModule from '../modules/payment/payment.module.js';
 import storesModule from '../modules/stores/stores.module.js';
 import cartsModule from '../modules/carts/carts.module.js';
+import wishlistModule from '../modules/wishlist/wishlist.module.js';
 
 const router = Router();
 
@@ -33,6 +34,9 @@ router.use('/users', usersRouter);
 
 // Carts — GET/PUT /api/v1/carts · item add/update/remove (customer only)
 router.use('/carts', cartsModule);
+
+// Wishlist — GET/DELETE /api/v1/wishlist · save/remove /:productId (customer only)
+router.use('/wishlist', wishlistModule);
 
 // Stores — GET/PATCH /api/v1/stores/mine · GET /api/v1/stores/:idOrSlug
 router.use('/stores', storesModule);
